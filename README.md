@@ -43,38 +43,20 @@ chmod 600 compose.yaml
 
 Run the remaining Compose commands in this directory. Keep your personalized file private.
 
-### 3. Find the network, names and internal ports
+### 3. Check the published ports
 
 ```sh
-docker ps --format 'table {{.Names}}\t{{.Ports}}\t{{.Networks}}'
-docker network ls
+docker ps --format 'table {{.Names}}\t{{.Ports}}'
 ```
 
-Find the Octo-Fiesta and HiFi-API rows. Substitute their actual container names in the next commands. These examples use `octo-fiesta` and `hifi-api`.
+The supplied Compose file uses `host.docker.internal` to reach services on the Docker host. Use the port **before** the arrow in `docker ps`:
 
-```sh
-docker inspect --format '{{range $name, $net := .NetworkSettings.Networks}}{{println $name $net.Aliases}}{{end}}' octo-fiesta
-docker inspect --format '{{range $name, $net := .NetworkSettings.Networks}}{{println $name $net.Aliases}}{{end}}' hifi-api
-```
+| Service | Example mapping | Default URL |
+|---|---|---|
+| Octo-Fiesta | `0.0.0.0:5274->8080/tcp` | `http://host.docker.internal:5274` |
+| HiFi-API | `0.0.0.0:8000->8000/tcp` | `http://host.docker.internal:8000` |
 
-- **networks.music.name** is an existing user-defined network name shown for both containers, including any project prefix such as `music_default`. Use the complete name Docker prints. The built-in default `bridge` lacks normal Compose service-name discovery.
-- **OCTO_URL** uses the Octo-Fiesta alias on that network and its listening port. For `0.0.0.0:15274->5274/tcp`, use `http://octo-fiesta:5274`. This must point to Octo-Fiesta for streaming to work.
-- **HIFI_URL** follows the same rule. For `18000->8000/tcp` and alias `hifi-api`, use `http://hifi-api:8000`. If no published port appears, look in that service's Compose file or startup logs for its internal listening port.
-- Use base URLs without `/rest`, `/search/` or credentials. Inside the new container, `localhost` points back to the proxy itself.
-
-**If the two containers are on separate networks**, change `networks: [music]` to `networks: [music, hifi]`. Replace the top-level `networks` section with the following, substituting the actual network names for `music_default` and `hifi_default`. Keep the top-level `volumes` section below it.
-
-```yaml
-networks:
-  music:
-    external: true
-    name: music_default
-  hifi:
-    external: true
-    name: hifi_default
-```
-
-If you run an upstream on a different machine or in host networking mode, use its private address and reachable host port instead. The proxy still needs an existing Docker network with outbound access. See [Docker Compose networking](https://docs.docker.com/compose/how-tos/networking/).
+If a service runs elsewhere or binds only to a specific LAN address, use its reachable private URL instead. A host service bound only to `127.0.0.1` may not be accessible through the host gateway. Do not expose upstream ports to the internet. Use base URLs without `/rest`, `/search/` or credentials. `localhost` inside the proxy refers to the proxy itself.
 
 ### 4. Identify your usernames and paid TIDAL user ID
 
@@ -115,13 +97,13 @@ The redirect address belongs to the computer running your browser. Port 8765 sho
 
 ### 6. Personalize compose.yaml
 
-Open `nano compose.yaml`. Under `services.lb-mixes.environment`, replace both usernames, check the internal URLs and enter your TIDAL client and user IDs as quoted strings. Use `$$` for a literal dollar sign. Set `networks.music.name` to the network from step 3. Do not put passwords, client secrets or OAuth tokens in Compose.
+Open `nano compose.yaml`. Under `services.lb-mixes.environment`, replace both usernames, check the URLs from step 3 and enter your TIDAL client and user IDs as quoted strings. Use `$$` for a literal dollar sign. Do not put passwords, client secrets or OAuth tokens in Compose.
 
 - **MIXES** selects ListenBrainz feeds. For all three, use `weekly-exploration,weekly-jams,daily-jams`. Keep at least one. An empty LB_CONTACT uses your public profile URL.
 - **TIDAL_SOURCES** selects the TIDAL feeds. Keep the example to include all supported sources. Use comma-separated names without spaces. An empty TIDAL_CLIENT_ID disables all TIDAL playlist imports while allowing ListenBrainz matching through HiFi-API.
 - **ports** defaults to `127.0.0.1:5280:5280` for local access. For a trusted LAN, use the server's LAN address, for example `192.168.1.40:5280:5280`. `0.0.0.0:5280:5280` binds all IPv4 interfaces. Prefer HTTPS or a VPN. Keep port 5280 off the public internet.
 
-When migrating from an older build, keep the same project directory and volume. Move the old `.env` values into `environment`, except `MUSIC_NETWORK` goes into `networks.music.name` and `BIND_IP` goes into `ports`. Retire `.env` after checking the configuration.
+When migrating, keep the same project directory and volume. Transfer your usernames, IDs, feed selections, contact and redirect URI to `environment`. Use the URLs from step 3 and set the previous bind address in `ports`. No other settings are required. Retire `.env` after checking the configuration.
 
 ### 7. Pull the image and check connectivity
 
@@ -130,7 +112,7 @@ docker compose config --quiet
 docker compose pull lb-mixes
 ```
 
-The first command checks Compose syntax, not your usernames or network. This optional check runs inside a temporary proxy container and tests both internal addresses without sending credentials or requesting music.
+The first command checks Compose syntax. This optional check runs inside a temporary proxy container and tests both URLs without sending credentials or requesting music.
 
 ```sh
 docker compose run --rm --no-deps lb-mixes python -c '
@@ -142,7 +124,7 @@ for key in ("OCTO_URL", "HIFI_URL"):
 '
 ```
 
-Expect two lines ending in `reachable`. A DNS error suggests a network or alias mismatch. A refused connection usually means the port is wrong or the service is stopped. This check tests TCP connectivity only.
+Expect two lines ending in `reachable`. A refused connection usually means the published port or bind address is wrong, or the service is stopped. This check tests TCP connectivity only.
 
 ### 8. Link your paid account once
 
@@ -185,7 +167,7 @@ Keep your existing profile as a fallback if your client allows multiple profiles
 |---|---|
 | NaviBeat on the Docker host with loopback binding | `http://127.0.0.1:5280` |
 | Phone or laptop on the trusted LAN with the example LAN binding | `http://192.168.1.40:5280` using your actual server IP |
-| Private HTTPS reverse proxy | Your HTTPS URL routing to port 5280. A reverse proxy container on the same Docker network can use `http://lb-mixes:5280` as its upstream. |
+| Private HTTPS reverse proxy | Your HTTPS URL routing to the host's published port 5280. |
 
 Use the server base address without `/healthz` or `/rest`. Select that connection, go online and refresh **Library → Playlists**. Look for your existing local playlists, **TIDAL ·** entries and **ListenBrainz · Weekly Exploration**. The extra entries appear through this proxy. Opening the original Navidrome web interface or connecting directly to Octo-Fiesta bypasses them.
 
@@ -208,7 +190,7 @@ The service reads the public ListenBrainz “created for you” metadata at star
 |---|---|
 | Local playback works but the mix is absent | Check the match count, exact username, the active server address and online mode. The app must read OpenSubsonic getPlaylists and getPlaylist. A client view using only Navidrome's native API or a cached list will not see the extra row. |
 | No playlists found | Verify that ListenBrainz generated that mix for this username. Daily Jams may require following troi-bot. |
-| Search errors or zero matches | Check HIFI_URL from the Docker network, its TIDAL session and the metadata endpoint. A working native TIDAL login in Octo-Fiesta alone does not guarantee the separate HiFi-API is ready. |
+| Search errors or zero matches | Check HIFI_URL from the proxy, its TIDAL session and the metadata endpoint. A working native TIDAL login in Octo-Fiesta alone does not guarantee the separate HiFi-API is ready. |
 | Songs appear, playback fails | Confirm the new proxy points at Octo-Fiesta, not directly at Navidrome. Test a normal TIDAL search through the same connection. The two TIDAL accounts should have comparable catalogs. |
 | First refresh works but the list looks old | Refresh in NaviBeat. To force a new metadata search run `docker compose restart lb-mixes`. |
 

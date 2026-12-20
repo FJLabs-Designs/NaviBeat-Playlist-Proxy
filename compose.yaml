@@ -9,9 +9,9 @@ services:
     environment:
       LISTENBRAINZ_USER: "replace-with-listenbrainz-username"
       NAVIDROME_USER: "replace-with-exact-navidrome-username"
-      # Use container ports, not the published host ports.
-      OCTO_URL: "http://octo-fiesta:8080"
-      HIFI_URL: "http://hifi-api:8000"
+      # Use the published host ports, or a reachable private server URL.
+      OCTO_URL: "http://host.docker.internal:5274"
+      HIFI_URL: "http://host.docker.internal:8000"
       MIXES: "weekly-exploration,weekly-jams,daily-jams"
       LB_CONTACT: ""
       # Leave both IDs empty for ListenBrainz only. Never enter tokens here.
@@ -26,16 +26,12 @@ services:
     ports:
       # Replace 127.0.0.1 with the host LAN address for trusted LAN access.
       - "127.0.0.1:5280:5280"
-    networks: [music]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:5280/healthz',timeout=3).close()"]
       interval: 30s
       timeout: 5s
       retries: 3
-networks:
-  music:
-    external: true
-    name: music_default # Existing network shared by Octo-Fiesta and HiFi-API
-
 volumes:
   tidal-data:
