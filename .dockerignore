@@ -1,0 +1,7 @@
+*
+!Dockerfile
+!requirements.txt
+!library_mix.py
+!test_library_mix.py
+!tidal.py
+!test_tidal.py

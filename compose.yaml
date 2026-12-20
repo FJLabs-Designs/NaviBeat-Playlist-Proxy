@@ -1,0 +1,41 @@
+services:
+  lb-mixes:
+    image: ghcr.io/fjlabs-designs/navibeat-playlist-proxy:latest
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      LISTENBRAINZ_USER: "replace-with-listenbrainz-username"
+      NAVIDROME_USER: "replace-with-exact-navidrome-username"
+      # Use container ports, not the published host ports.
+      OCTO_URL: "http://octo-fiesta:8080"
+      HIFI_URL: "http://hifi-api:8000"
+      MIXES: "weekly-exploration,weekly-jams,daily-jams"
+      LB_CONTACT: ""
+      # Leave both IDs empty for ListenBrainz only. Never enter tokens here.
+      TIDAL_CLIENT_ID: ""
+      TIDAL_USER_ID: ""
+      TIDAL_REDIRECT_URI: "http://localhost:8765/callback"
+      TIDAL_SOURCES: "owned,daily,discovery,new-release"
+    volumes:
+      - tidal-data:/data
+    tmpfs:
+      - /tmp
+    ports:
+      # Replace 127.0.0.1 with the host LAN address for trusted LAN access.
+      - "127.0.0.1:5280:5280"
+    networks: [music]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:5280/healthz',timeout=3).close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+networks:
+  music:
+    external: true
+    name: music_default # Existing network shared by Octo-Fiesta and HiFi-API
+
+volumes:
+  tidal-data:

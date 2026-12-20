@@ -151,6 +151,12 @@ activemq-data/
 
 # Environments
 .env
+.env.*
+oauth.json
+playlists.json
+compose.private.yaml
+compose.yaml.*
+.DS_Store
 .envrc
 .venv
 env/
