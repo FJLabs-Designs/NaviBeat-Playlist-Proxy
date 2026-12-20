@@ -1,5 +1,6 @@
 """Read-only ListenBrainz playlists for a single-user Octo-Fiesta endpoint."""
 import asyncio
+import mix_art
 import tidal
 from contextlib import suppress
 from datetime import datetime, timezone
@@ -253,14 +254,27 @@ def safe_error(exc):
     return str(exc) if type(exc) is RuntimeError and re.fullmatch(r'HTTP \d+', str(exc)) else type(exc).__name__
 
 
-def amend(payload, lists, virtual_id):
-    """Only extend a successfully authenticated getPlaylists response."""
-    listing = not virtual_id
+def authenticated_playlists(payload):
     if payload.lstrip().startswith(b'{'):
         doc = json.loads(payload)
         body = doc.get('subsonic-response', {})
-        if body.get('status') != 'ok' or 'playlists' not in body:
-            return payload
+        return doc if body.get('status') == 'ok' and 'playlists' in body else None
+    if b'<!DOCTYPE' in payload or b'<!ENTITY' in payload or b'\0' in payload:
+        raise ValueError('Unsupported XML')
+    root = ET.fromstring(payload)
+    ns = root.tag.split('}')[0] + '}' if root.tag.startswith('{') else ''
+    if root.get('status') == 'ok' and root.find(ns + 'playlists') is not None:
+        return root
+
+
+def amend(payload, lists, virtual_id):
+    """Only extend a successfully authenticated getPlaylists response."""
+    listing = not virtual_id
+    doc = authenticated_playlists(payload)
+    if doc is None:
+        return payload
+    if isinstance(doc, dict):
+        body = doc['subsonic-response']
         if listing:
             base = body['playlists'] or {}
             ours = [{k: v for k, v in pl.items() if k != 'entry'} for pl in lists.values()]
@@ -273,13 +287,9 @@ def amend(payload, lists, virtual_id):
             else:
                 body.update(status='failed', error={'code': 70, 'message': 'Mix not ready'})
         return json.dumps(doc, ensure_ascii=False).encode()
-    if b'<!DOCTYPE' in payload or b'<!ENTITY' in payload or b'\0' in payload:
-        raise ValueError('Unsupported XML')
-    root = ET.fromstring(payload)
+    root = doc
     ns = root.tag.split('}')[0] + '}' if root.tag.startswith('{') else ''
     base = root.find(ns + 'playlists')
-    if root.get('status') != 'ok' or base is None:
-        return payload
 
     def attrs(record):
         return {k: str(v).lower() if isinstance(v, bool) else str(v)
@@ -326,6 +336,28 @@ def application(catalog, user, octo_url, refresh=True):
                 with suppress(asyncio.CancelledError):
                     await task
 
+    async def fetch_image(url):
+        if not url or not url.startswith(tidal.CDN):
+            raise web.HTTPNotFound()
+        # Never forward Subsonic credentials or cookies to the image CDN.
+        async with session.get(url, allow_redirects=False, auto_decompress=True,
+                               timeout=ClientTimeout(total=15)) as image:
+            if image.status != 200 or image.content_type not in ('image/jpeg', 'image/png', 'image/webp'):
+                raise web.HTTPBadGateway(text='TIDAL artwork unavailable')
+            return await read_limited(image), image.content_type
+
+    async def cover(art_id):
+        art = next((pl.get('_art') for pl in catalog.lists.values() if pl.get('coverArt') == art_id), None)
+        if isinstance(art, dict):
+            results = await asyncio.gather(*(fetch_image(url) for url in art.get('photos', [])[:4]),
+                                           return_exceptions=True)
+            photos = [result[0] if isinstance(result, tuple) else None for result in results]
+            data = await asyncio.to_thread(mix_art.render, art, photos)
+            mime = 'image/jpeg'
+        else:
+            data, mime = await fetch_image(art)
+        return web.Response(body=data, content_type=mime, headers={'Cache-Control': 'private, max-age=86400'})
+
     async def proxy(req):
         if req.path == '/healthz':
             return web.json_response({'up': True, 'ready': len(catalog.lists)})
@@ -338,7 +370,7 @@ def application(catalog, user, octo_url, refresh=True):
         content = None
         eligible = False
         vid = None
-        if action in ('getplaylist', 'getplaylists', 'updateplaylist', 'createplaylist',
+        if action in ('getplaylist', 'getplaylists', 'getcoverart', 'updateplaylist', 'createplaylist',
                       'deleteplaylist', 'star', 'unstar', 'download') and req.method in ('GET', 'POST'):
             pairs = list(req.query.items())
             if req.can_read_body:
@@ -351,7 +383,7 @@ def application(catalog, user, octo_url, refresh=True):
             if ids:
                 if not eligible:
                     raise web.HTTPNotFound()
-                if action != 'getplaylist':
+                if action != 'getplaylist' and not (action == 'getcoverart' and ids[0].startswith(tidal.ART_PREFIX)):
                     raise web.HTTPForbidden(text='Recommendation playlists are read-only')
                 vid = ids[0]
                 # Use upstream authentication, even for a playlist only this service knows.
@@ -374,8 +406,14 @@ def application(catalog, user, octo_url, refresh=True):
                     data = await read_limited(upstream)
                     if upstream.status == 200:
                         try:
-                            mixes = {k: dict(v, owner=user) for k, v in catalog.lists.items()}
-                            data = amend(data, mixes, vid)
+                            if action == 'getcoverart':
+                                if authenticated_playlists(data) is not None:
+                                    return await cover(vid)
+                            else:
+                                mixes = {k: dict(v, owner=user) for k, v in catalog.lists.items()}
+                                for pl in mixes.values():
+                                    pl.pop('_art', None)
+                                data = amend(data, mixes, vid)
                         except (ValueError, TypeError, ET.ParseError, AttributeError):
                             if vid:
                                 raise web.HTTPBadGateway(text='Unexpected playlist format')

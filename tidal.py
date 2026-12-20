@@ -7,6 +7,7 @@ import getpass
 import hashlib
 import json
 import logging
+import mix_art
 import os
 from pathlib import Path
 import re
@@ -25,6 +26,10 @@ SOURCES = {'daily': ('userDailyMixes', 'Daily'),
            'discovery': ('userDiscoveryMixes', 'Discovery'),
            'new-release': ('userNewReleaseMixes', 'New Release')}
 PREFIX = 'tidal-stream-'
+ART_PREFIX = PREFIX+'art-'
+CDN = 'https://resources.tidal.com/'
+TRACKS = 'items.tracks:artists,items.tracks:albums'
+PORTRAITS = 'items.tracks:artists.profileArt,items.tracks:albums'
 REDIRECT = os.getenv('TIDAL_REDIRECT_URI', 'http://localhost:8765/callback')
 
 
@@ -56,6 +61,38 @@ def identifier(row):
     if not re.fullmatch('[a-zA-Z0-9_-]+', value):
         raise ValueError('Unexpected TIDAL ID')
     return value
+
+
+def artwork(row, index, relation='coverArt'):
+    refs = ((row.get('relationships') or {}).get(relation) or {}).get('data') or []
+    for ref in refs:
+        attrs = index.get(('artworks', str(ref.get('id'))), {}).get('attributes', {})
+        if attrs.get('mediaType', 'IMAGE') != 'IMAGE':
+            continue
+        files = [f for f in attrs.get('files') or [] if (f.get('href') or '').startswith(CDN)]
+        if files:
+            best = min(files, key=lambda f: abs(((f.get('meta') or {}).get('width') or 0) - 640))
+            return best['href']
+
+
+def with_details(playlist, art, description=None):
+    pl = playlist.copy()
+    comment = (description or '').strip()
+    if not comment and pl['id'] == PREFIX+'discovery-me':
+        comment = 'Songs by new and familiar artists inspired by your listening history.'
+    if not comment:
+        artists = list(dict.fromkeys(s['artist'] for s in pl['entry'] if s.get('artist')))
+        comment = ', '.join(artists[:3]) + (' and more' if len(artists) > 3 else '')
+    pl['comment'] = comment
+    pl.pop('_art', None)
+    pl.pop('coverArt', None)
+    if art:
+        pl['_art'] = art
+        key = art if isinstance(art, str) else json.dumps([mix_art.SIZE, art], sort_keys=True)
+        pl['coverArt'] = ART_PREFIX + hashlib.sha256(key.encode()).hexdigest()[:24]
+    elif pl['entry'] and 'coverArt' in pl['entry'][0]:
+        pl['coverArt'] = pl['entry'][0]['coverArt']
+    return pl
 
 
 def metadata(row, index):
@@ -148,9 +185,14 @@ class Tidal:
             except RuntimeError as exc:
                 if str(exc) != 'TIDAL HTTP 400' or 'include' not in params:
                     raise
-                del params['include']
-                doc = await self.get(path, **params)
-            index = {(r['type'],identifier(r)): r for r in doc.get('included', [])}
+                if params['include'] == 'items.coverArt':
+                    params['include'] = 'items'
+                elif params['include'] == PORTRAITS:
+                    params['include'] = TRACKS
+                else:
+                    del params['include']
+                continue
+            index = {(r['type'],str(r['id'])): r for r in doc.get('included', [])}
             for row in doc['data']:
                 yield row, index
             next_page = cursor(doc)
@@ -161,12 +203,12 @@ class Tidal:
             seen.add(next_page)
             params['page[cursor]'] = next_page
 
-    async def tracks(self, resource, depth=0, mixes=None):
+    async def tracks(self, resource, depth=0, mixes=None, portraits=False):
         if depth > 2:
             raise ValueError('Nested collection')
         result = []
         path = resource+'/relationships/items'
-        include = 'items.tracks:artists,items.tracks:albums' if resource.startswith('playlists/') else 'items'
+        include = (PORTRAITS if portraits else TRACKS) if resource.startswith('playlists/') else 'items.coverArt'
         async for row, index in self.pages(path, include=include):
             tid = identifier(row)
             kind = row['type']
@@ -174,11 +216,12 @@ class Tidal:
                 continue
             if kind in ('playlists','mixes'):
                 missing_before = self.missing
-                tracks = await self.tracks(kind+'/'+tid, depth+1)
+                mix = index.get((kind,tid), row)
+                cover = artwork(mix, index)
+                tracks = await self.tracks(kind+'/'+tid, depth+1, portraits=not cover and resource == 'userDailyMixes/me')
                 if mixes is not None:
-                    attrs = index.get((kind,tid), row).get('attributes', {})
-                    name = attrs.get('name') or f'My Mix {len(mixes)+1}'
-                    mixes[tid] = (name, tracks, self.missing > missing_before)
+                    attrs = mix.get('attributes', {})
+                    mixes[tid] = (attrs, tracks, self.missing > missing_before, cover)
                 result.extend(tracks)
                 continue
             if kind != 'tracks' or not tid.isdigit():
@@ -199,6 +242,14 @@ class Tidal:
                         raise ValueError('Track mismatch')
                     self.info[tid] = item
                 item = self.info[tid]
+            if portraits:
+                artist = item.get('artist') or {}
+                profile = index.get(('artists', str(artist.get('id'))), {})
+                picture = artwork(profile, index, 'profileArt')
+                if not picture and re.fullmatch(r'[0-9a-fA-F-]{36}', artist.get('picture') or ''):
+                    picture = CDN+'images/'+artist['picture'].replace('-', '/')+'/750x750.jpg'
+                if picture:
+                    item = dict(item, portrait=picture)
             result.append(item)
         return result
 
@@ -223,21 +274,19 @@ class Tidal:
         changed = revision or (old['changed'] if old.get('entry') == entries else now)
         pl = dict(id=key, name='TIDAL · '+name, public=False, owner='TIDAL',
                   created=old.get('created', now), changed=changed, entry=entries,
-                  songCount=len(entries), duration=sum(s['duration'] for s in entries),
-                  comment='Read-only • TIDAL')
-        if entries and 'coverArt' in entries[0]:
-            pl['coverArt'] = entries[0]['coverArt']
+                  songCount=len(entries), duration=sum(s['duration'] for s in entries))
         return pl
 
     async def sync(self, source):
         prefix = PREFIX+source+'-'
         new = {}
         if source == 'owned':
-            async for row,_ in self.pages('playlists', **{'filter[owners.id]':'me'}):
+            async for row,index in self.pages('playlists', include='coverArt', **{'filter[owners.id]':'me'}):
                 pid, attrs = identifier(row), row['attributes']
                 key = prefix+pid
                 try:
-                    new[key] = await self.build(key, attrs['name'], 'playlists/'+pid, attrs.get('lastModifiedAt'))
+                    pl = await self.build(key, attrs['name'], 'playlists/'+pid, attrs.get('lastModifiedAt'))
+                    new[key] = with_details(pl, artwork(row, index), attrs.get('description'))
                 except Exception as exc:
                     if str(exc).endswith('429'):
                         raise
@@ -250,15 +299,23 @@ class Tidal:
         else:
             route, label = SOURCES[source]
             key = prefix+'me'
-            mixes = {} if source == 'daily' else None
+            mixes = {}
             playlist = await self.build(key, label, route+'/me', mixes=mixes)
             if playlist['entry']:
-                new[key] = playlist
-            if mixes is not None:
-                for tid, (name, tracks, missing) in mixes.items():
+                cover = next((mix[3] for mix in mixes.values() if mix[3]), None)
+                description = next(iter(mixes.values()))[0].get('description') if len(mixes) == 1 else None
+                new[key] = with_details(playlist, cover or {'kind':source}, description)
+            if source == 'daily':
+                for position, (tid, (attrs, tracks, missing, cover)) in enumerate(mixes.items(), 1):
                     key = prefix+'mix-'+tid
                     if tracks:
-                        new[key] = self.playlist(key, name, tracks)
+                        name = attrs.get('name') or f'My Mix {position}'
+                        if not cover:
+                            match = re.search(r'\bMix\s*(\d{1,2})\b', name, re.I)
+                            number = int(match[1]) if match else position
+                            photos = dict.fromkeys(t['portrait'] for t in tracks if t.get('portrait'))
+                            cover = {'kind':'mix', 'number':number, 'photos':list(photos)[:4]}
+                        new[key] = with_details(self.playlist(key, name, tracks), cover, attrs.get('description'))
                     elif missing and key in self.catalog.lists:
                         new[key] = self.catalog.lists[key]
         lists = self.catalog.lists

@@ -1,7 +1,11 @@
 """Loopback-only tests. All three upstreams are simulated."""
 import asyncio
 import json
+from io import BytesIO
+from PIL import Image
 import unittest
+from unittest.mock import patch
+import tidal
 from xml.etree import ElementTree as ET
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
@@ -67,6 +71,12 @@ class Integration(unittest.IsolatedAsyncioTestCase):
                 results = {'Sun Sea': [SAMPLE], 'Rain Day': [{**SAMPLE, 'artist': {'name':'Rain'},
                            'id': 999, 'title': 'Day'}]}
                 return web.json_response({'version':'2.6','data': {'items': results.get(params['s'], [])}})
+            if path == '/image.jpg':
+                return web.Response(body=b'cover', content_type='image/jpeg')
+            if path == '/portrait.jpg':
+                photo = BytesIO()
+                Image.new('RGB', (80,100), 'white').save(photo, 'JPEG')
+                return web.Response(body=photo.getvalue(), content_type='image/jpeg')
             if path == '/rest/getPlaylists':
                 if params.get('t') != AUTH['t']:
                     return web.json_response({'subsonic-response': {'status':'failed','error':{'code':40}}})
@@ -93,6 +103,46 @@ class Integration(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         await self.client.close()
         await self.server.close()
+
+    async def test_playlist_art(self):
+        vid = 'tidal-stream-owned-abc'
+        with patch.object(tidal, 'CDN', str(self.server.make_url('/'))):
+            pl = tidal.with_details(dict(LOCAL, id=vid, entry=[]), tidal.CDN+'image.jpg')
+            self.catalog.lists[vid] = pl
+            for fmt in ('json','xml'):
+                resp = await self.client.get('/rest/getPlaylist', params={**AUTH,'id':vid,'f':fmt})
+                text = await resp.text()
+                self.assertIn(pl['coverArt'], text)
+                self.assertNotIn('image.jpg', text)
+            params = {**AUTH,'id':pl['coverArt']}
+            resp = await self.client.get('/rest/getCoverArt', params={**params,'t':'bad'})
+            self.assertEqual((await resp.json())['subsonic-response']['status'], 'failed')
+            resp = await self.client.get('/rest/getCoverArt', params={**params,'u':'other'})
+            self.assertEqual(resp.status, 404)
+            self.assertFalse(any(path == '/image.jpg' for path,_,_ in self.requests))
+            resp = await self.client.post('/rest/getCoverArt.view', data={**params,'f':'xml'},
+                                          headers={'Cookie':'test=1','Authorization':'test'})
+            self.assertEqual(await resp.read(), b'cover')
+            self.assertEqual(resp.content_type, 'image/jpeg')
+            self.assertEqual(self.requests[-1], ('/image.jpg', {}, None))
+            self.assertFalse(self.leaks)
+
+    async def test_generated_covers(self):
+        vid = 'tidal-stream-daily-mix-abc'
+        with patch.object(tidal, 'CDN', str(self.server.make_url('/'))):
+            mix = {'kind':'mix', 'number':4, 'photos':[tidal.CDN+'portrait.jpg', tidal.CDN+'image.jpg',
+                                                     tidal.CDN+'missing.jpg']}
+            for art in [mix, {'kind':'new-release'}, {'kind':'discovery'}, {'kind':'daily'}]:
+                pl = tidal.with_details(dict(LOCAL, id=vid, entry=[]), art)
+                self.catalog.lists[vid] = pl
+                resp = await self.client.get('/rest/getCoverArt', params={**AUTH,'id':pl['coverArt']})
+                self.assertEqual(resp.content_type, 'image/jpeg')
+                with Image.open(BytesIO(await resp.read())) as image:
+                    self.assertEqual(image.size, (1280,1280))
+                    if art == mix:
+                        self.assertGreater(min(image.getpixel((320,320))), 150)
+                        self.assertLess(max(image.getpixel((960,320))), 120)
+            self.assertFalse(self.leaks)
 
     async def test_private_playlist(self):
         vid = 'tidal-stream-owned-abc'

@@ -9,6 +9,11 @@ import tidal
 from library_mix import Catalog, song
 from test_library_mix import SAMPLE
 
+ART = {'type':'artworks', 'id':'cover', 'attributes':{'mediaType':'IMAGE', 'files':[
+    {'href':tidal.CDN+'small.jpg', 'meta':{'width':80}},
+    {'href':tidal.CDN+'large.jpg', 'meta':{'width':640}}]}}
+COVER = {'coverArt':{'data':[{'type':'artworks','id':'cover'}]}}
+
 class TidalTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -34,7 +39,7 @@ class TidalTests(unittest.IsolatedAsyncioTestCase):
             {'data':[self.track,{'type':'videos','id':'9'}],'links':{'next':'?page%5Bcursor%5D=n'}},
             {'data':[self.track]}])
         await self.t.sync('owned')
-        self.t.get.assert_any_await('playlists',**{'filter[owners.id]':'me'})
+        self.t.get.assert_any_await('playlists',include='coverArt',**{'filter[owners.id]':'me'})
         self.assertEqual(self.t.get.await_args.kwargs['page[cursor]'],'n')
         pl = self.cat.lists['tidal-stream-owned-abc']
         self.assertEqual([s['id'] for s in pl['entry']],['ext-tidal-song-134']*2)
@@ -45,6 +50,38 @@ class TidalTests(unittest.IsolatedAsyncioTestCase):
         self.t.get = AsyncMock(return_value={'data':[]})
         await self.t.sync('owned')
         self.assertFalse(self.cat.lists)
+
+    async def test_owned_artwork_without_track_changes(self):
+        attrs = dict(self.play['attributes'], description='Sunday mornings')
+        page = {'data':[dict(self.play, attributes=attrs, relationships=COVER)], 'included':[ART]}
+        self.t.get = AsyncMock(side_effect=[{'data':[self.play]}, {'data':[self.track]}, page, {'data':[self.play]}])
+        key = 'tidal-stream-owned-abc'
+        await self.t.sync('owned')
+        self.assertEqual(self.cat.lists[key]['coverArt'], 'ext-tidal-album-47')
+        await self.t.sync('owned')
+        pl = self.cat.lists[key]
+        self.assertEqual(pl['comment'], 'Sunday mornings')
+        self.assertEqual(pl['_art'], tidal.CDN+'large.jpg')
+        self.assertTrue(pl['coverArt'].startswith(tidal.ART_PREFIX))
+        self.assertEqual(pl['entry'][0]['coverArt'], 'ext-tidal-album-47')
+        await self.t.sync('owned')
+        self.assertEqual(self.cat.lists[key]['coverArt'], 'ext-tidal-album-47')
+        self.assertEqual(self.t.get.await_count, 4)
+        self.assertEqual(self.cat.lists[key]['comment'], 'Sun')
+
+    async def test_feed_descriptions(self):
+        artists = ['Feint','Feint','Lindsey Stirling','Alan Walker','Sun']
+        tracks = [dict(self.track, id=str(i)) for i in range(len(artists))]
+        self.cat.fetch.side_effect = [dict(data=dict(SAMPLE,id=i,artist={'name':name}))
+                                      for i,name in enumerate(artists)]
+        self.t.get = AsyncMock(side_effect=[{'data':[self.play]}, {'data':tracks},
+                                           {'data':tracks}, {'data':tracks}])
+        for source in tidal.SOURCES:
+            await self.t.sync(source)
+        for key in ('daily-mix-abc','daily-me','new-release-me'):
+            self.assertEqual(self.cat.lists[tidal.PREFIX+key]['comment'],
+                             'Feint, Lindsey Stirling, Alan Walker and more')
+        self.assertIn('new and familiar artists', self.cat.lists['tidal-stream-discovery-me']['comment'])
 
     async def test_missing_track_retried_without_losing_playlist(self):
         missing = dict(self.track, id='999')
@@ -80,7 +117,7 @@ class TidalTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_daily_playlists_and_combined_feed(self):
         refs = [dict(type='playlists',id=str(i)) for i in range(1,9)]
-        first = {'data':refs[:4], 'included':[dict(refs[0],attributes={'name':'My Mix 1 - Rock'})],
+        first = {'data':refs[:4], 'included':[dict(refs[0],attributes={'name':'My Mix 1 - Rock'},relationships=COVER),ART],
                  'links':{'next':'?page%5Bcursor%5D=more'}}
         pages = [{'data':[dict(self.track,id=r['id'])]} for r in refs]
         self.cat.fetch.side_effect = [dict(data=dict(SAMPLE,id=i)) for i in range(1,9)]
@@ -89,6 +126,9 @@ class TidalTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.t.get.await_count,10)
         lists = self.cat.lists
         self.assertEqual(len(lists),9)
+        self.assertEqual(lists['tidal-stream-daily-mix-1']['_art'], tidal.CDN+'large.jpg')
+        self.assertEqual(lists['tidal-stream-daily-me']['coverArt'], lists['tidal-stream-daily-mix-1']['coverArt'])
+        self.assertEqual(lists['tidal-stream-daily-mix-2']['_art'], {'kind':'mix','number':2,'photos':[]})
         self.assertEqual(lists['tidal-stream-daily-mix-1']['name'],'TIDAL · My Mix 1 - Rock')
         self.assertEqual(lists['tidal-stream-daily-mix-8']['name'],'TIDAL · My Mix 8')
         ids = [f'ext-tidal-song-{i}' for i in range(1,9)]
@@ -104,6 +144,28 @@ class TidalTests(unittest.IsolatedAsyncioTestCase):
         self.t.get = AsyncMock(side_effect=[{'data':refs[-1:]},pages[-1]])
         await self.t.sync('daily')
         self.assertEqual(set(lists),{'tidal-stream-daily-me','tidal-stream-daily-mix-8'})
+
+    async def test_mix_name_survives_unsupported_artwork_include(self):
+        self.t.get = AsyncMock(side_effect=[RuntimeError('TIDAL HTTP 400'),
+            {'data':[self.play]}, {'data':[self.track]}])
+        await self.t.sync('daily')
+        self.assertEqual(self.t.get.await_args_list[1].kwargs, {'include':'items'})
+        pl = self.cat.lists['tidal-stream-daily-mix-abc']
+        self.assertEqual(pl['name'], 'TIDAL · Home')
+        self.assertEqual(pl['_art'], {'kind':'mix','number':1,'photos':[]})
+
+    async def test_mix_portraits(self):
+        mix = dict(self.play, attributes={'name':'My Mix 5 - Rock','description':'Rock favorites'})
+        artist = dict(type='artists', id='7', attributes={'name':'Sun'},
+                      relationships={'profileArt':COVER['coverArt']})
+        row = dict(self.track, attributes={'title':'Sea'}, relationships={'artists':{'data':[artist]}})
+        self.t.get = AsyncMock(side_effect=[{'data':[mix]},
+            {'data':[self.track,self.track], 'included':[row,artist,ART]}])
+        await self.t.sync('daily')
+        self.assertEqual(self.t.get.await_args.kwargs['include'], tidal.PORTRAITS)
+        self.assertEqual(self.cat.lists['tidal-stream-daily-mix-abc']['comment'], 'Rock favorites')
+        self.assertEqual(self.cat.lists['tidal-stream-daily-mix-abc']['_art'],
+                         {'kind':'mix', 'number':5, 'photos':[tidal.CDN+'large.jpg']})
 
     async def test_mixes_and_interrupted_refresh(self):
         self.t.get = AsyncMock(return_value={'data':[self.track]})
