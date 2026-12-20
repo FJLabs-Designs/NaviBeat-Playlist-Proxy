@@ -78,6 +78,33 @@ class TidalTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await self.t.get('playlists'),{'data':[]})
                 self.assertGreater(wait.await_args.args[0],11)
 
+    async def test_daily_playlists_and_combined_feed(self):
+        refs = [dict(type='playlists',id=str(i)) for i in range(1,9)]
+        first = {'data':refs[:4], 'included':[dict(refs[0],attributes={'name':'My Mix 1 - Rock'})],
+                 'links':{'next':'?page%5Bcursor%5D=more'}}
+        pages = [{'data':[dict(self.track,id=r['id'])]} for r in refs]
+        self.cat.fetch.side_effect = [dict(data=dict(SAMPLE,id=i)) for i in range(1,9)]
+        self.t.get = AsyncMock(side_effect=[first,*pages[:4],{'data':refs[4:]},*pages[4:]])
+        await self.t.sync('daily')
+        self.assertEqual(self.t.get.await_count,10)
+        lists = self.cat.lists
+        self.assertEqual(len(lists),9)
+        self.assertEqual(lists['tidal-stream-daily-mix-1']['name'],'TIDAL · My Mix 1 - Rock')
+        self.assertEqual(lists['tidal-stream-daily-mix-8']['name'],'TIDAL · My Mix 8')
+        ids = [f'ext-tidal-song-{i}' for i in range(1,9)]
+        self.assertEqual([s['id'] for s in lists['tidal-stream-daily-me']['entry']],ids)
+        for i,tid in enumerate(ids,1):
+            self.assertEqual([s['id'] for s in lists[f'tidal-stream-daily-mix-{i}']['entry']],[tid])
+
+        before = dict(lists)
+        self.t.get = AsyncMock(side_effect=[first,pages[0],RuntimeError('TIDAL HTTP 503')])
+        with self.assertRaises(RuntimeError):
+            await self.t.sync('daily')
+        self.assertEqual(lists,before)
+        self.t.get = AsyncMock(side_effect=[{'data':refs[-1:]},pages[-1]])
+        await self.t.sync('daily')
+        self.assertEqual(set(lists),{'tidal-stream-daily-me','tidal-stream-daily-mix-8'})
+
     async def test_mixes_and_interrupted_refresh(self):
         self.t.get = AsyncMock(return_value={'data':[self.track]})
         for key,(route,_) in tidal.SOURCES.items():

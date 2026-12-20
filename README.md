@@ -5,10 +5,12 @@ This single-user Docker proxy displays read-only playlists alongside your ordina
 | Source | What appears | Refresh |
 |---|---|---|
 | Main TIDAL account | Playlists you own, including private ones. Followed playlists are excluded. | Every 30 minutes |
-| Main TIDAL account | Daily, Discovery and New Release when TIDAL returns tracks | Every 30 minutes |
+| Main TIDAL account | Individual My Mix playlists, combined Daily, Discovery and New Release | Every 30 minutes |
 | ListenBrainz | Weekly Exploration, Weekly Jams and Daily Jams | Every six hours; missing feeds retry after 15 minutes |
 
-TIDAL tracks keep their original IDs, order and repeats. Video items are skipped. Unavailable tracks can still fail at playback. The three recommendation feeds are the supported set. Other shelves and numbered My Mix lists in TIDAL's own app may differ. The proxy uses the catalogue account through HiFi-API for ListenBrainz searches and missing track metadata. Streaming continues through Octo-Fiesta and your paid HiFi-API account. Leave both account roles unchanged.
+The `daily` source shows each playlist TIDAL returns separately (for example, **TIDAL · My Mix 1**) and keeps **TIDAL · Daily** as a combined playlist. Names and counts depend on the account. If TIDAL omits names, the proxy numbers mixes in the order returned.
+
+TIDAL tracks keep their original IDs, order and repeats. Video items are skipped. Unavailable tracks can still fail at playback. The proxy uses the catalogue account through HiFi-API for ListenBrainz searches and missing track metadata. Streaming continues through Octo-Fiesta and your paid HiFi-API account. Leave both account roles unchanged.
 
 **Test status** • Offline tests simulate upstream responses, including TIDAL. Live authorization, actual mix payloads, playback, NaviBeat and Docker still need verification on your installation.
 

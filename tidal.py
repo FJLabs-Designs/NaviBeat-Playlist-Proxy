@@ -161,7 +161,7 @@ class Tidal:
             seen.add(next_page)
             params['page[cursor]'] = next_page
 
-    async def tracks(self, resource, depth=0):
+    async def tracks(self, resource, depth=0, mixes=None):
         if depth > 2:
             raise ValueError('Nested collection')
         result = []
@@ -173,7 +173,13 @@ class Tidal:
             if kind == 'videos':
                 continue
             if kind in ('playlists','mixes'):
-                result.extend(await self.tracks(kind+'/'+tid, depth+1))
+                missing_before = self.missing
+                tracks = await self.tracks(kind+'/'+tid, depth+1)
+                if mixes is not None:
+                    attrs = index.get((kind,tid), row).get('attributes', {})
+                    name = attrs.get('name') or f'My Mix {len(mixes)+1}'
+                    mixes[tid] = (name, tracks, self.missing > missing_before)
+                result.extend(tracks)
                 continue
             if kind != 'tracks' or not tid.isdigit():
                 raise ValueError('Unsupported mix item')
@@ -196,18 +202,22 @@ class Tidal:
             result.append(item)
         return result
 
-    async def build(self, key, name, resource, revision=None):
+    async def build(self, key, name, resource, revision=None, mixes=None):
         old = self.catalog.lists.get(key, {})
         if revision and old.get('changed') == revision and old.get('name') == 'TIDAL · '+name:
             return old
         self.missing = 0
-        tracks = await self.tracks(resource)
+        tracks = await self.tracks(resource, mixes=mixes)
         if self.missing:
             LOG.warning('Skipping %d unavailable tracks (HiFi HTTP 404).', self.missing)
             if old and not tracks:
                 return old
             # Retry missing metadata next sync even if TIDAL's revision is unchanged.
             revision = None
+        return self.playlist(key, name, tracks, revision)
+
+    def playlist(self, key, name, tracks, revision=None):
+        old = self.catalog.lists.get(key, {})
         entries = [self.song(item, i) for i,item in enumerate(tracks,1)]
         now = datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00','Z')
         changed = revision or (old['changed'] if old.get('entry') == entries else now)
@@ -240,9 +250,17 @@ class Tidal:
         else:
             route, label = SOURCES[source]
             key = prefix+'me'
-            playlist = await self.build(key, label, route+'/me')
+            mixes = {} if source == 'daily' else None
+            playlist = await self.build(key, label, route+'/me', mixes=mixes)
             if playlist['entry']:
                 new[key] = playlist
+            if mixes is not None:
+                for tid, (name, tracks, missing) in mixes.items():
+                    key = prefix+'mix-'+tid
+                    if tracks:
+                        new[key] = self.playlist(key, name, tracks)
+                    elif missing and key in self.catalog.lists:
+                        new[key] = self.catalog.lists[key]
         lists = self.catalog.lists
         for key in list(lists):
             if key.startswith(prefix) and key not in new:
