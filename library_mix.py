@@ -10,7 +10,7 @@ import os
 import re
 import time
 import unicodedata
-from urllib.parse import parse_qsl, quote, urlsplit
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 from uuid import UUID
 from xml.etree import ElementTree as ET
 
@@ -362,6 +362,7 @@ def application(catalog, user, octo_url, refresh=True):
         if req.path == '/healthz':
             return web.json_response({'up': True, 'ready': len(catalog.lists)})
         path = req.rel_url.raw_path
+        query = req.rel_url.raw_query_string
         if not path.startswith('/'):
             raise web.HTTPBadRequest()
         action = req.path.rstrip('/').rsplit('/', 1)[-1].lower().removesuffix('.view')
@@ -373,10 +374,21 @@ def application(catalog, user, octo_url, refresh=True):
         if action in ('getplaylist', 'getplaylists', 'getcoverart', 'updateplaylist', 'createplaylist',
                       'deleteplaylist', 'star', 'unstar', 'download') and req.method in ('GET', 'POST'):
             pairs = list(req.query.items())
+            query_count = len(pairs)
             if req.can_read_body:
                 content = await req.read()
                 if req.content_type == 'application/x-www-form-urlencoded':
                     pairs += parse_qsl(content.decode('utf-8'), keep_blank_values=True)
+            if action == 'getcoverart':
+                # Navia treats unrecognized cover keys as album IDs and prepends al-.
+                aliases = ('al-' + tidal.ART_PREFIX, 'al-ext-tidal-album-')
+                normalized = [(k, v[3:] if k.lower() == 'id' and v.startswith(aliases) else v)
+                              for k, v in pairs]
+                if normalized[:query_count] != pairs[:query_count]:
+                    query = urlencode(normalized[:query_count])
+                if normalized[query_count:] != pairs[query_count:]:
+                    content = urlencode(normalized[query_count:]).encode()
+                pairs = normalized
             ids = [v for k, v in pairs if k.lower() in ('id', 'playlistid') and v.startswith((PREFIX, tidal.PREFIX))]
             users = [v for k, v in pairs if k.lower() == 'u']
             eligible = users == [user] and all(v in ('', user) for k, v in pairs if k.lower() == 'username')
@@ -398,7 +410,7 @@ def application(catalog, user, octo_url, refresh=True):
             headers['Accept-Encoding'] = 'identity'
             for key in ('If-None-Match', 'If-Modified-Since', 'Range'):
                 headers.popall(key, None)
-        url = URL(target + path + (('?' + req.rel_url.raw_query_string) if req.query_string else ''), encoded=True)
+        url = URL(target + path + (('?' + query) if query else ''), encoded=True)
         try:
             async with session.request(req.method, url, headers=headers, data=content, allow_redirects=False,
                                        auto_decompress=change, skip_auto_headers={'Content-Type', 'Accept-Encoding'}) as upstream:

@@ -125,7 +125,23 @@ class Integration(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await resp.read(), b'cover')
             self.assertEqual(resp.content_type, 'image/jpeg')
             self.assertEqual(self.requests[-1], ('/image.jpg', {}, None))
+            navia = {**AUTH, 'id':'al-' + pl['coverArt'], 'size':'256'}
+            resp = await self.client.get('/rest/getCoverArt', params={**navia, 't':'bad'})
+            self.assertEqual((await resp.json())['subsonic-response']['status'], 'failed')
+            resp = await self.client.get('/rest/getCoverArt', params={**navia, 'u':'other'})
+            self.assertEqual(resp.status, 404)
+            resp = await self.client.get('/rest/getCoverArt', params=navia)
+            self.assertEqual(await resp.read(), b'cover')
+            self.assertEqual(self.requests[-1], ('/image.jpg', {}, None))
             self.assertFalse(self.leaks)
+
+    async def test_album_art_forwarding(self):
+        album = 'ext-tidal-album-47'
+        for key, expected in [(album, album), ('al-' + album, album), ('al-local', 'al-local')]:
+            params = {**AUTH, 'id':key, 'size':'512'}
+            for method, payload in [('GET', {'params':params}), ('POST', {'data':params})]:
+                resp = await self.client.request(method, '/rest/getCoverArt.view', **payload)
+                self.assertEqual((await resp.json())['echo'], {**params, 'id':expected})
 
     async def test_generated_covers(self):
         vid = 'tidal-stream-daily-mix-abc'
@@ -135,7 +151,8 @@ class Integration(unittest.IsolatedAsyncioTestCase):
             for art in [mix, {'kind':'new-release'}, {'kind':'discovery'}, {'kind':'daily'}]:
                 pl = tidal.with_details(dict(LOCAL, id=vid, entry=[]), art)
                 self.catalog.lists[vid] = pl
-                resp = await self.client.get('/rest/getCoverArt', params={**AUTH,'id':pl['coverArt']})
+                key = 'al-' + pl['coverArt'] if art == mix else pl['coverArt']
+                resp = await self.client.get('/rest/getCoverArt', params={**AUTH,'id':key})
                 self.assertEqual(resp.content_type, 'image/jpeg')
                 with Image.open(BytesIO(await resp.read())) as image:
                     self.assertEqual(image.size, (1280,1280))
