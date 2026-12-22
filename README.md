@@ -217,6 +217,17 @@ In the same project directory, run `docker compose pull` followed by `docker com
 
 ## Development
 
-Python 3.12. Install requirements.txt in a virtual environment, then run `python -m unittest -v`. All fixtures use loopback. No account or music files are used. `docker build -t navibeat-playlist-proxy:local .` also runs the tests. Pushes to `main` publish tested images to GHCR. The package owner must set the package visibility to public once for anonymous pulls.
+The proxy and account linker are written in Rust. Personalized cover rendering uses Pillow through PyO3 to preserve the existing JPEG output. For local development on Linux or macOS, install stable Rust and Python 3.12 with development headers and a shared library, then run:
+
+```sh
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+cargo test --locked
+cargo build --locked --release
+```
+
+Use `cargo run --release` for the proxy or `cargo run --release -- link` for the account linker. Cargo sets the Python paths for the local `.venv`. When running the binary directly outside Docker, set `PYTHONPATH` to the absolute path of `.venv/lib/python3.12/site-packages`. The Docker image includes Pillow and still accepts `python tidal.py` and `python library_mix.py`.
+
+All network test fixtures use loopback. No account or music files are used. `docker build -t navibeat-playlist-proxy:local .` also runs the tests. Pushes to `main` publish tested images to GHCR. The package owner must set the package visibility to public once for anonymous pulls.
 
 [ListenBrainz playlists](https://listenbrainz.readthedocs.io/en/latest/users/api/playlist.html) · [Octo-Fiesta external IDs](https://github.com/V1ck3s/octo-fiesta/wiki/External-ID-Format) · [Octo-Fiesta endpoints](https://github.com/V1ck3s/octo-fiesta/wiki/API-Endpoints) · [OpenSubsonic playlist list](https://opensubsonic.github.io/docs/endpoints/getplaylists/) · [OpenSubsonic playlist contents](https://opensubsonic.github.io/docs/endpoints/getplaylist/)

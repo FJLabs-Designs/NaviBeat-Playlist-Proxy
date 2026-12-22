@@ -1,0 +1,36 @@
+[package]
+name = "navibeat"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1"
+axum = "0.8"
+base64 = "0.22"
+chrono = "0.4"
+futures-util = "0.3"
+indexmap = {version="2", features=["serde"]}
+percent-encoding = "2"
+pyo3 = { version = "0.27", features = ["auto-initialize"] }
+rand = "0.8"
+regex = "1"
+reqwest = {version="0.12",default-features=false, features=["rustls-tls","json","stream","gzip","deflate","brotli"]}
+serde_json = {version="1",features=["preserve_order"]}
+serde = {version="1",features=["derive"]}
+sha2 = "0.10"
+tempfile = "3"
+tokio = {version="1",features=["full"]}
+url = "2"
+uuid = "1"
+unicode-normalization = "0.1"
+unicode-casefold = "0.2"
+rpassword = "7"
+httpdate = "1"
+xmltree = {version="0.11",features=["attribute-order"]}
+[dev-dependencies]
+tower = {version="0.5",features=["util"]}
+
+[dev-dependencies.image]
+version = "0.25"
+default-features = false
+features = ["jpeg", "png", "webp"]
