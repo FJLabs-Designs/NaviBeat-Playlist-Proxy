@@ -130,20 +130,47 @@ async def read_limited(response):
     return bytes(data)
 
 
+class ListenBrainzResponseError(ValueError):
+    pass
+
+
 class Catalog:
-    def __init__(self, user, hifi, kinds, lb=LB, pause=0.5):
+    def __init__(self, user, hifi, kinds, lb=LB, pause=0.5, folder=tidal.STATE, token=''):
         self.user, self.hifi, self.kinds = user, endpoint(hifi), kinds
         self.lb, self.pause = endpoint(lb), pause
+        self.token = token.strip()
         self.lists = {}
         self.last = {}
         self.next_lb = 0
         self.next_search = 0
+        self.cache = folder / 'listenbrainz.json'
+        self.identity = [user, os.getenv('NAVIDROME_USER')]
+        self.status = 'starting'
+        self.error = None
+
+    def restore(self):
+        try:
+            data = json.loads(self.cache.read_text())
+            if data['identity'] != self.identity:
+                return
+            for kind in self.kinds:
+                key = PREFIX + kind
+                pl = data['lists'].get(key)
+                if (isinstance(pl, dict) and pl.get('id') == key and pl.get('created')
+                        and isinstance(pl.get('entry'), list) and pl['entry']):
+                    self.lists[key] = pl
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            LOG.warning('Ignoring unreadable ListenBrainz cache (%s)', safe_error(exc))
 
     async def fetch(self, url, params, listenbrainz=False):
         headers = {}
         if listenbrainz:
             contact = os.getenv('LB_CONTACT') or 'https://listenbrainz.org/user/' + quote(self.user, safe='')
             headers['User-Agent'] = f'NaviBeatLibraryMix/0.1 ({contact})'
+            if self.token:
+                headers['Authorization'] = 'Token ' + self.token
             await asyncio.sleep(max(0, self.next_lb - time.monotonic()))
             self.next_lb = time.monotonic() + 1.1
         else:
@@ -155,7 +182,12 @@ class Catalog:
                 self.next_lb = max(self.next_lb, time.monotonic() + reset)
             if r.status != 200:
                 raise RuntimeError(f'HTTP {r.status}')
-            return json.loads(await read_limited(r))
+            body = await read_limited(r)
+            if listenbrainz and (r.content_type == 'text/html' or body.lstrip().startswith(b'<')):
+                if b'verifying your browser' in body[:4096].lower():
+                    raise ListenBrainzResponseError('Browser verification required instead of JSON')
+                raise ListenBrainzResponseError('Received HTML instead of JSON')
+            return json.loads(body)
 
     async def refresh(self):
         path = self.lb + '/user/' + quote(self.user, safe='') + '/playlists/createdfor'
@@ -180,6 +212,7 @@ class Catalog:
                 await self.build(kind, latest)
             except Exception as exc:
                 self.last.pop(kind, None)
+                self.error = safe_error(exc)
                 LOG.warning('%s refresh failed (%s). Retaining prior list.', kind, safe_error(exc))
 
     async def build(self, kind, latest):
@@ -238,19 +271,33 @@ class Catalog:
             self.last[kind] = latest
         LOG.info('%s ready. Matched %d of %d. Search errors %d.', kind, len(found), len(originals), errors)
 
+    async def refresh_once(self):
+        self.status, self.error = 'refreshing', None
+        try:
+            await self.refresh()
+        except Exception as exc:
+            self.status, self.error = 'failed', safe_error(exc)
+            LOG.warning('ListenBrainz refresh failed (%s). Keeping prior lists.', self.error)
+            return
+        self.status = 'ok' if all(k in self.last for k in self.kinds) else 'incomplete'
+        lists = {k:v for k,v in self.lists.items() if k.startswith(PREFIX)}
+        if lists:
+            try:
+                await asyncio.to_thread(tidal.save, self.cache, dict(identity=self.identity, lists=lists))
+            except OSError as exc:
+                LOG.warning('Cannot save ListenBrainz cache (%s)', safe_error(exc))
+
     async def run(self):
+        self.restore()
         async with ClientSession(cookie_jar=DummyCookieJar(), timeout=ClientTimeout(total=15)) as self.http:
             while True:
-                try:
-                    await self.refresh()
-                except Exception as exc:
-                    LOG.warning('ListenBrainz refresh failed (%s). Keeping prior lists.', safe_error(exc))
-                    await asyncio.sleep(900)
-                    continue
-                await asyncio.sleep(21600 if all(k in self.last for k in self.kinds) else 900)
+                await self.refresh_once()
+                await asyncio.sleep(21600 if self.status == 'ok' else 900)
 
 
 def safe_error(exc):
+    if isinstance(exc, ListenBrainzResponseError):
+        return str(exc)
     return str(exc) if type(exc) is RuntimeError and re.fullmatch(r'HTTP \d+', str(exc)) else type(exc).__name__
 
 
@@ -360,7 +407,14 @@ def application(catalog, user, octo_url, refresh=True):
 
     async def proxy(req):
         if req.path == '/healthz':
-            return web.json_response({'up': True, 'ready': len(catalog.lists)})
+            remote = getattr(catalog, 'tidal', None)
+            return web.json_response({
+                'up': True, 'ready': len(catalog.lists),
+                'listenbrainz': {'ready': sum(k.startswith(PREFIX) for k in catalog.lists),
+                                 'status': catalog.status, 'error': catalog.error},
+                'tidal': {'ready': sum(k.startswith(tidal.PREFIX) for k in catalog.lists),
+                          'status': remote.status if remote else 'disabled'},
+            })
         path = req.rel_url.raw_path
         query = req.rel_url.raw_query_string
         if not path.startswith('/'):
@@ -462,7 +516,7 @@ if __name__ == '__main__':
     account = os.environ['NAVIDROME_USER'].strip()
     if listener in ('.','..') or not listener or not account or listener.startswith('replace-') or account.startswith('replace-'):
         raise SystemExit('Set LISTENBRAINZ_USER and NAVIDROME_USER in .env')
-    service = Catalog(listener, os.environ['HIFI_URL'], kinds)
+    service = Catalog(listener, os.environ['HIFI_URL'], kinds, token=os.getenv('LISTENBRAINZ_TOKEN', ''))
     client = os.getenv('TIDAL_CLIENT_ID','').strip()
     if client:
         owner = os.getenv('TIDAL_USER_ID','').strip()

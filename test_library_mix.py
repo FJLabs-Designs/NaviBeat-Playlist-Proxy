@@ -1,6 +1,8 @@
 """Loopback-only tests. All three upstreams are simulated."""
 import asyncio
 import json
+import tempfile
+from pathlib import Path
 from io import BytesIO
 from PIL import Image
 import unittest
@@ -53,13 +55,18 @@ class Integration(unittest.IsolatedAsyncioTestCase):
         self.requests = []
         self.error = False
         self.leaks = []
+        self.challenge = False
+        self.auth_headers = []
         async def upstream(request):
             params = {**request.query, **await request.post()}
             path = request.path.removesuffix('.view')
+            self.auth_headers.append((path, request.headers.get('Authorization')))
             self.requests.append((path, params, request.headers.get('Range')))
             if not path.startswith('/rest/') and ('t' in params or 'Authorization' in request.headers or 'Cookie' in request.headers):
                 self.leaks.append(path)
             if path == '/1/user/example/playlists/createdfor':
+                if self.challenge:
+                    return web.Response(text='<title>Verifying your browser</title>', content_type='text/html')
                 return web.json_response({'playlists': [RECORD], 'playlist_count': 1})
             if path == '/1/playlist/' + PID:
                 return web.json_response({'playlist': {'track': [
@@ -103,6 +110,42 @@ class Integration(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         await self.client.close()
         await self.server.close()
+
+    async def test_authenticated_cache_and_outage(self):
+        with tempfile.TemporaryDirectory() as folder:
+            addr = self.catalog.hifi
+            options = dict(lb=self.catalog.lb, pause=0, folder=Path(folder))
+            first = Catalog('example', addr, [KIND], token='sample-token', **options)
+            first.http = self.client.session
+            first.lists['tidal-stream-owned-abc'] = LOCAL
+            await first.refresh_once()
+            self.assertEqual(first.status, 'ok')
+            self.assertEqual([value for _, value in self.auth_headers],
+                             ['Token sample-token'] * 2 + [None] * 3)
+            snapshot = first.cache.read_text()
+            self.assertNotIn('sample-token', snapshot)
+            self.assertEqual(list(json.loads(snapshot)['lists']), [VID])
+            for user, kinds in [('other', [KIND]), ('example', ['daily-jams'])]:
+                other = Catalog(user, addr, kinds, **options)
+                other.restore()
+                self.assertFalse(other.lists)
+
+            self.catalog.cache = first.cache
+            self.catalog.restore()
+            self.challenge = True
+            with self.assertLogs('mixes', 'WARNING') as logs:
+                await self.catalog.refresh_once()
+            self.assertIn('Browser verification', logs.output[0])
+            self.assertIsNone(self.auth_headers[-1][1])
+            self.assertEqual(first.cache.read_text(), snapshot)
+            health = await (await self.client.get('/healthz')).json()
+            self.assertEqual(health['ready'], 1)
+            self.assertEqual(health['listenbrainz']['ready'], 1)
+            self.assertEqual(health['listenbrainz']['status'], 'failed')
+            self.assertIn('Browser verification', health['listenbrainz']['error'])
+            self.assertEqual(health['tidal'], {'ready': 0, 'status': 'disabled'})
+            resp = await self.client.get('/rest/getPlaylist', params={**AUTH, 'id': VID})
+            self.assertEqual((await resp.json())['subsonic-response']['playlist']['entry'], first.lists[VID]['entry'])
 
     async def test_playlist_art(self):
         vid = 'tidal-stream-owned-abc'

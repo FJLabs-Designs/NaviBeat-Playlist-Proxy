@@ -102,6 +102,7 @@ The redirect address belongs to the computer running your browser. Port 8765 sho
 Open `nano compose.yaml`. Under `services.lb-mixes.environment`, replace both usernames, check the URLs from step 3 and enter your TIDAL client and user IDs as quoted strings. Use `$$` for a literal dollar sign. Do not put passwords, client secrets or OAuth tokens in Compose.
 
 - **MIXES** selects ListenBrainz feeds. For all three, use `weekly-exploration,weekly-jams,daily-jams`. Keep at least one. An empty LB_CONTACT uses your public profile URL.
+- **LISTENBRAINZ_TOKEN** is optional. For authenticated API requests, put `LISTENBRAINZ_TOKEN=your-user-token` in a private `.env` beside `compose.yaml` (`chmod 600 .env`). Use the raw [ListenBrainz User Token](https://listenbrainz.org/settings/), without the `Token` prefix. Existing installations must also add `LISTENBRAINZ_TOKEN: "${LISTENBRAINZ_TOKEN:-}"` under the proxy's `environment` and run `docker compose up -d` with the updated image. An empty value uses anonymous API requests. Only ListenBrainz receives this header. A token may not resolve a browser verification challenge.
 - **TIDAL_SOURCES** selects the TIDAL feeds. Keep the example to include all supported sources. Use comma-separated names without spaces. An empty TIDAL_CLIENT_ID disables all TIDAL playlist imports while allowing ListenBrainz matching through HiFi-API.
 - **ports** defaults to `127.0.0.1:5280:5280` for local access. For a trusted LAN, use the server's LAN address, for example `192.168.1.40:5280:5280`. `0.0.0.0:5280:5280` binds all IPv4 interfaces. Prefer HTTPS or a VPN. Keep port 5280 off the public internet.
 
@@ -159,7 +160,7 @@ For the loopback example, run the following on the Docker host. If you chose a L
 curl -fsS http://127.0.0.1:5280/healthz
 ```
 
-A response such as `{"up":true,"ready":5}` means five virtual playlists are available. The count includes each owned playlist separately. A healthy service can show zero during startup. Check the logs for each source before diagnosing a missing playlist.
+`ready` counts all available virtual playlists, including cached ones. `listenbrainz` and `tidal` each report their own `ready` count and refresh `status` (`starting`, `refreshing`, `ok`, `incomplete`, `failed` or `disabled`). Check `listenbrainz.error` and the logs for failures. A failed refresh can coexist with playable cached lists.
 
 ### 10. Connect NaviBeat
 
@@ -186,7 +187,7 @@ Open the private playlist you selected in step 1 and compare its first few track
 
 ## Matching, refresh and troubleshooting
 
-The service reads the public ListenBrainz “created for you” metadata at startup and every six hours. New playlist versions are resolved in the original order. Title, artist, album and duration guide TIDAL matching. Missing tracks and many alternate versions are skipped. Text matching can still choose the wrong edition. An outage keeps the prior in-memory playlist while the service is running. An incomplete or failed refresh retries after 15 minutes. ListenBrainz results are rebuilt after a restart. Restarting triggers a fresh match.
+The service reads ListenBrainz “created for you” metadata through the API at startup and every six hours. New playlist versions are resolved in the original order. Title, artist, album and duration guide TIDAL matching. Missing tracks and many alternate versions are skipped. Text matching can still choose the wrong edition. On restart the proxy restores enabled mixes from `/data/listenbrainz.json` for the same ListenBrainz and Navidrome users before refreshing. Outages retain previous lists. An incomplete or failed refresh retries after 15 minutes.
 
 | Symptom | Check |
 |---|---|

@@ -121,6 +121,7 @@ class Tidal:
         self.file = folder / 'oauth.json'
         self.cache = folder / 'playlists.json'
         self.identity = [client, owner, os.getenv('NAVIDROME_USER')]
+        self.status = 'starting'
         self.auth = {}
         self.info = {}
         self.next_request = 0
@@ -278,6 +279,7 @@ class Tidal:
         return pl
 
     async def sync(self, source):
+        complete = True
         prefix = PREFIX+source+'-'
         new = {}
         if source == 'owned':
@@ -291,6 +293,7 @@ class Tidal:
                     if str(exc).endswith('429'):
                         raise
                     LOG.warning('TIDAL owned playlist failed (%s). Keeping prior copy.', error(exc))
+                    complete = False
                     if key in self.catalog.lists:
                         new[key] = self.catalog.lists[key]
                     continue
@@ -325,6 +328,7 @@ class Tidal:
         lists.update(new)
         LOG.info('TIDAL %s ready. %d playlists, %d songs.', source, len(new),
                  sum(p['songCount'] for p in new.values()))
+        return complete
 
     def restore(self):
         self.auth = json.loads(self.file.read_text())
@@ -340,21 +344,27 @@ class Tidal:
         async with ClientSession(timeout=ClientTimeout(total=30), cookie_jar=DummyCookieJar()) as self.http:
             self.catalog.http = self.http
             while True:
+                self.status = 'refreshing'
                 try:
                     if not self.auth or self.auth.get('identity') != self.identity:
                         self.restore()
                     await self.verify()
                     self.info.clear()
+                    complete = True
                     for source in self.sources:
                         try:
-                            await self.sync(source)
+                            if not await self.sync(source):
+                                complete = False
                         except Exception as e:
+                            complete = False
                             LOG.warning('TIDAL %s failed (%s). Keeping prior lists.', source, error(e))
                             if str(e).endswith('429'):
                                 break
                     save(self.cache, dict(identity=self.identity, lists={
                         k:v for k,v in self.catalog.lists.items() if k.startswith(PREFIX)}))
+                    self.status = 'ok' if complete else 'incomplete'
                 except Exception as e:
+                    self.status = 'failed'
                     LOG.warning('TIDAL unavailable (%s). Check account linking.', error(e))
                 await asyncio.sleep(1800)
 

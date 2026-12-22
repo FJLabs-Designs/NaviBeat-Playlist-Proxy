@@ -8,6 +8,7 @@ services:
       - no-new-privileges:true
     environment:
       LISTENBRAINZ_USER: "replace-with-listenbrainz-username"
+      LISTENBRAINZ_TOKEN: "${LISTENBRAINZ_TOKEN:-}"
       NAVIDROME_USER: "replace-with-exact-navidrome-username"
       # Use the published host ports, or a reachable private server URL.
       OCTO_URL: "http://host.docker.internal:5274"

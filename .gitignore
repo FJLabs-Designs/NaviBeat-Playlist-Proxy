@@ -154,6 +154,7 @@ activemq-data/
 .env.*
 oauth.json
 playlists.json
+listenbrainz.json
 compose.private.yaml
 compose.yaml.*
 .DS_Store
