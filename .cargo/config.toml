@@ -1,0 +1,4 @@
+[env]
+PYO3_PYTHON = { value = ".venv/bin/python", relative = true }
+# Embedded CPython does not automatically use an activated virtual environment.
+PYTHONPATH = { value = ".venv/lib/python3.12/site-packages", relative = true }

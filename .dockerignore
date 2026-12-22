@@ -2,7 +2,8 @@
 !Dockerfile
 !requirements.txt
 !library_mix.py
-!test_library_mix.py
 !tidal.py
-!mix_art.py
-!test_tidal.py
+!Cargo.toml
+!Cargo.lock
+!src/
+!src/**
